@@ -1,0 +1,295 @@
+---
+title: "Final Project -- Data Analysis & Dashboard"
+author: "Reese Lila Rivera, Gayathri Govind, Nebiyou Baffa"
+date: today
+format:
+  html:
+   embed-resources: true
+   theme: minty
+---
+
+```{r}
+library(tidyverse)
+library(knitr)
+
+# Import Yahoo data
+yahoo <- read_tsv(
+  "/Users/nebiyoubaffa/Downloads/ICPSR_36347/DS0001/36347-0001-Data.tsv",
+  na = c("", ".", "99", "98"),
+  show_col_types = FALSE
+)
+
+# Clean Yahoo data
+yahoo_clean <- yahoo |>
+  mutate(
+    D_INCOME = as.numeric(str_trim(as.character(D_INCOME)))
+  ) |>
+  filter(!is.na(ID))
+
+census <- read_csv(
+  "/Users/nebiyoubaffa/Downloads/ACSDT1Y2010.B20001-2026-11-05T074616.csv",
+  show_col_types = FALSE
+)
+
+
+census_long <- census |>
+  rename(label = `Label (Grouping)`) |>
+  mutate(
+    label = str_squish(
+      str_replace_all(label, "\u00a0", " ")
+    ),
+    sex = case_when(
+      label == "Male:" ~ "Male",
+      label == "Female:" ~ "Female",
+      TRUE ~ NA_character_
+    )
+  ) |>
+  fill(sex) |>
+  filter(!label %in% c("Total:", "Male:", "Female:")) |>
+  pivot_longer(
+    cols = -c(label, sex),
+    names_to = c("city", "measure"),
+    names_sep = "!!",
+    values_to = "value",
+    values_transform = list(value = as.character)
+  ) |>
+  pivot_wider(
+    names_from = measure,
+    values_from = value
+  ) |>
+  rename(
+    estimate = Estimate,
+    moe = `Margin of Error`
+  ) |>
+  mutate(
+    estimate = parse_number(estimate),
+    moe = parse_number(moe),
+    city = str_remove(city, " city,.*"),
+    bracket_low = parse_number(label)
+  )
+
+# Keep male earners and calculate income availability
+census_data <- census_long |>
+  filter(sex == "Male") |>
+  mutate(
+    income_bracket = label,
+    men_in_bracket = estimate
+  ) |>
+  group_by(city) |>
+  mutate(
+    pct_available = men_in_bracket / sum(men_in_bracket) * 100
+  ) |>
+  ungroup()
+
+
+income_thresholds <- tibble(
+  d_income = 0:6,
+  min_income = c(0, 25000, 35000, 50000, 75000, 100000, 150000)
+)
+
+request_availability <- crossing(
+  city = unique(census_data$city),
+  income_thresholds
+) |>
+  left_join(census_data, by = "city") |>
+  group_by(city, d_income, min_income) |>
+  summarize(
+    total_men = sum(men_in_bracket),
+    men_available = if (first(d_income) == 6) {
+      NA_real_
+    } else {
+      sum(men_in_bracket[bracket_low >= first(min_income)])
+    },
+    .groups = "drop"
+  ) |>
+  mutate(
+    pct_men_available = men_available / total_men * 100
+  )
+
+
+requests <- yahoo_clean |>
+  filter(
+    SEX == 0,
+    !is.na(D_INCOME)
+  ) |>
+  mutate(
+    city = case_when(
+      REGION == 0 ~ "Los Angeles",
+      REGION == 1 ~ "New York",
+      REGION == 2 ~ "Chicago",
+      REGION == 3 ~ "Atlanta"
+    ),
+    d_income = D_INCOME
+  ) |>
+  filter(!is.na(city)) |>
+  left_join(
+    request_availability,
+    by = c("city", "d_income")
+  ) |>
+  filter(!is.na(pct_men_available))
+
+# Create the data for Question 1
+visualization <- requests |>
+  mutate(
+    reasonable = pct_men_available >= 10
+  ) |>
+  group_by(city) |>
+  summarize(
+    pct_reasonable = mean(reasonable) * 100,
+    total_requests = n(),
+    .groups = "drop"
+  )
+```
+
+# 3 Research Questions
+
+## Question 1
+
+Per each city in the dataset (Atlanta, Chicago, Los Angeles, and New York), which city had the smallest percentage of reasonable requests\* of partner's desired incomes from women?
+
+We wanted to investigate the extent to which women's target income levels for a partner were achievable given the proportions of men that earned within these bands in their city. We analysed this by looking at how these bands related to the proportion of men who earned within them.
+
+\*Reasonable requests. Data from Census showing amount of men in each desired income bracket per city (matching dating preference data) divided by the total men in each city across all brackets times 100. This percentage reflects the amount of men in that income bracket that makes up a percentage of the male earners in the city. A woman's request is only reasonable if the desired income has men that makes up at least 10% of the male earners in her city.
+
+## Visualization
+
+```{r}
+ggplot(
+  data = visualization,
+  aes(
+    x = city,
+    y = pct_reasonable,
+    fill = city
+  )
+) +
+  geom_col(show.legend = FALSE) +
+  geom_text(
+    aes(label = paste0(round(pct_reasonable, 1), "%")),
+    vjust = -0.5
+  ) +
+  labs(
+    title = "Percentage of Reasonable Income Requests by City",
+    x = "City",
+    y = "Reasonable Requests (%)"
+  ) +
+  theme_minimal()
+```
+
+## Findings
+
+Los Angeles recorded the lowest percentage of reasonable income requests (approx. 91.4%). Chicago then had 97.0% and both Atlanta and New York had 100% of their requests deemed reasonable. Therefore, in general it appears that the level of income that women wanted was attainable as there were available men who earned within these cities. Nevertheless, a higher proportion of unreasonable income requests were made in Los Angeles and Chicago than in Atlanta and New York.
+
+## Question 2
+
+How does the percentage of men available in each desired income bracket differ across the four cities?
+
+Our second question that we came up with was looking at the variation of male availability by city. Two females can both seek males in the same income range but the availability can be affected by the city they are in.
+
+Using the Census data, we were able to determine the proportion of males within each income group for the cities of Atlanta, Chicago, Los Angeles and New York. Therefore, this enabled us to see the comparative availability of possible partners in each city for different income groups.
+
+## Data transformation
+
+We sorted data from the Census by city and income range. For each city we then worked out what proportion of the male earners within that city was in that income range.
+
+```{r}
+income_availability <- census_data |>
+  group_by(city) |>
+  mutate(
+    pct_available = men_in_bracket / sum(men_in_bracket) * 100
+  ) |>
+  ungroup()
+```
+
+This transformation lets us to compare income brackets using percentages instead of raw population counts. This is important because the cities have different population sizes.
+
+## Visualization
+
+```{r}
+ggplot(
+  income_availability,
+  aes(
+    x = income_bracket,
+    y = pct_available,
+    fill = city
+  )
+) +
+  geom_col(position = "dodge") +
+  labs(
+    title = "Male Income Availability Across Four Cities",
+    x = "Male Income Bracket",
+    y = "Percentage of Male Earners (%)",
+    fill = "City"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+```
+
+## Findings
+
+Atlanta had the highest proportion of men earning \$100k or above (approx. 14.0%). New York ranked next (12.0%) and both Los Angeles and Chicago displayed slightly smaller proportions (approx. 9.8% and 9.7% respectively). This suggests that cities offer differing access to individuals at various income levels for people to form relationships with.
+
+## Question 3
+
+In each city, what percentage of women's desired partner income requests are considered reasonable versus unreasonable?
+
+Finally we looked at a city’s ratio of reasonable and unreasonable income claims. Although our first question was designed to establish which city had the lowest proportion of reasonable income claims, this question gave us a broader insight into how many reasonable and unreasonable income claims there were in each city.
+
+Women were also assessed and categorised as requesting reasonable or unreasonable amounts of money from their future partner. If 10% or more of the male earners in a city could earn within the specified range then it was deemed a reasonable amount to ask for; otherwise it was deemed unreasonable.
+
+## Data transformation
+
+We used conditional transformations to classify each request based on the percentage of men available in the desired income bracket.
+
+```{r}
+requests_by_city <- requests |>
+  mutate(
+    request_type = if_else(
+      pct_men_available >= 10,
+      "Reasonable",
+      "Unreasonable"
+    )
+  ) |>
+  group_by(city, request_type) |>
+  summarize(
+    total_requests = n(),
+    .groups = "drop"
+  ) |>
+  group_by(city) |>
+  mutate(
+    percentage = total_requests / sum(total_requests) * 100
+  ) |>
+  ungroup()
+```
+
+We used an if else function to identify two groups, one for reasonable and one for unreasonable. We then worked out what percentage of profiles fell into each group in each city. This enabled the comparison between the percentage of reasonable and unreasonable profiles rather than the absolute number.
+
+## Visualization
+
+```{r}
+ggplot(
+  requests_by_city,
+  aes(
+    x = city,
+    y = percentage,
+    fill = request_type
+  )
+) +
+  geom_col(position = "stack") +
+  labs(
+    title = "Reasonable vs. Unreasonable Income Requests by City",
+    x = "City",
+    y = "Percentage of Requests (%)",
+    fill = "Request Type"
+  ) +
+  theme_minimal()
+```
+
+## Findings
+
+All four cities (Atlanta, New York, Chicago and Los Angeles) had between 91.4-100% of reasonable requests. Los Angeles had the lowest proportion of reasonable requests (91.4%) and also the highest proportion of unreasonable ones (8.6%). Despite this, overall income related requests were largely deemed to be reasonable. However, there was a marginally greater proportion of requests which were harder to satisfy using male income in Los Angeles.
+
+## Limitations
+
+We have disregarded individuals who earn 150,000 per year or above as the Census has collapsed together all data for people earning \$100,000 or more. Furthermore, we analysed the Yahoo New York/New Jersey area. Therefore, this does not precisely correspond to Census data for New York City. Our census data is also now 3 years old and so may not accurately depict today’s income distribution.
